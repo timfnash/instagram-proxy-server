@@ -32,24 +32,54 @@ app.get('/api/posts/:username', async (req, res) => {
 
     const html = await response.text();
 
-    // Extract JSON data from the page
-    // Instagram embeds data in a script tag with id="__UNIVERSAL_DATA_FOR_REHYDRATION__"
-    const jsonMatch = html.match(/<script type="application\/json" id="__UNIVERSAL_DATA_FOR_REHYDRATION__">(.*?)<\/script>/s);
+    // Try multiple ways to extract JSON data from Instagram
+    let pageData = null;
     
-    if (!jsonMatch) {
-      return res.status(500).json({ error: 'Could not parse Instagram data' });
+    // Method 1: Look for __UNIVERSAL_DATA_FOR_REHYDRATION__
+    let jsonMatch = html.match(/<script type="application\/json" id="__UNIVERSAL_DATA_FOR_REHYDRATION__">(.*?)<\/script>/s);
+    if (jsonMatch) {
+      try {
+        pageData = JSON.parse(jsonMatch[1]);
+      } catch (e) {
+        console.log('Failed to parse method 1');
+      }
+    }
+    
+    // Method 2: Look for window._sharedData
+    if (!pageData) {
+      jsonMatch = html.match(/window\._sharedData\s*=\s*({.*?});\s*<\/script>/s);
+      if (jsonMatch) {
+        try {
+          pageData = JSON.parse(jsonMatch[1]);
+        } catch (e) {
+          console.log('Failed to parse method 2');
+        }
+      }
     }
 
-    const pageData = JSON.parse(jsonMatch[1]);
+    if (!pageData) {
+      return res.status(500).json({ error: 'Could not parse Instagram data - page structure may have changed' });
+    }
     
-    // Navigate through the nested structure to find posts
-    const user = pageData?.props?.pageProps?.initialState?.userOrError;
+    // Try different paths to find the timeline data
+    let timeline = null;
     
-    if (!user || user.__typename === 'GraphQLError') {
-      return res.status(404).json({ error: `User ${username} not found` });
+    // Path 1
+    timeline = pageData?.props?.pageProps?.initialState?.userOrError?.timeline?.edges;
+    
+    // Path 2
+    if (!timeline) {
+      timeline = pageData?.data?.user?.edge_owner_to_timeline_media?.edges;
+    }
+    
+    // Path 3
+    if (!timeline) {
+      timeline = pageData?.entry_data?.ProfilePage?.[0]?.graphql?.user?.edge_owner_to_timeline_media?.edges;
     }
 
-    const timeline = user?.timeline?.edges || [];
+    if (!timeline || !Array.isArray(timeline)) {
+      return res.status(404).json({ error: `Could not find posts for ${username}` });
+    }
     
     const posts = timeline.slice(0, limit).map(edge => {
       const node = edge.node;
